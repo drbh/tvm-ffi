@@ -101,6 +101,9 @@ function build_libs() {
         if [[ "$os" == "Linux" ]]; then
             python -m tvm_ffi.utils._build_optional_torch_c_dlpack --output-dir "$tvm_ffi"/lib --build-with-cuda
         fi
+        if [[ "$os" == "Darwin" ]]; then
+            python -m tvm_ffi.utils._build_optional_torch_c_dlpack --output-dir "$tvm_ffi"/lib --build-with-mps
+        fi
         ls "$tvm_ffi"/lib
         deactivate
         rm -rf "$tvm_ffi"/.venv/torch"$torch_version"

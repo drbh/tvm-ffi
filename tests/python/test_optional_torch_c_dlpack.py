@@ -47,6 +47,7 @@ def _fake_torch_module(
     hip_version: str | None = None,
     include_cuda_attr: bool = True,
     include_hip_attr: bool = True,
+    mps_available: bool = False,
 ) -> Any:
     version = SimpleNamespace()
     if include_cuda_attr:
@@ -55,6 +56,7 @@ def _fake_torch_module(
         version.hip = hip_version
     return SimpleNamespace(
         cuda=SimpleNamespace(is_available=lambda: cuda_available),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps_available)),
         version=version,
     )
 
@@ -87,6 +89,18 @@ def test_torch_extension_device() -> None:
             )
         )
         == "cuda"
+    )
+    assert (
+        _optional_torch_c_dlpack._torch_extension_device(
+            _fake_torch_module(cuda_available=False, mps_available=True)
+        )
+        == "mps"
+    )
+    assert (
+        _optional_torch_c_dlpack._torch_extension_device(
+            _fake_torch_module(cuda_available=False, mps_available=False)
+        )
+        == "cpu"
     )
 
 

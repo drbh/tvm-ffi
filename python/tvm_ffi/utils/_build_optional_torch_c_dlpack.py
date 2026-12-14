@@ -50,6 +50,9 @@ cpp_source = """
 #include <c10/hip/HIPStream.h>
 #include <ATen/hip/impl/HIPStreamMasqueradingAsCUDA.h>
 #endif
+#ifdef BUILD_WITH_MPS
+#include <ATen/mps/MPSStream.h>
+#endif
 
 using namespace std;
 namespace at {
@@ -209,13 +212,20 @@ T* toDLPackImpl(const Tensor& src) {
   atDLMTensor->handle = src;
   atDLMTensor->tensor.manager_ctx = atDLMTensor;
   atDLMTensor->tensor.deleter = &deleter<T>;
-  atDLMTensor->tensor.dl_tensor.data = src.data_ptr();
+  // MPS exports the storage base plus a byte_offset, since data is an opaque id<MTLBuffer>
+  if (src.device().type() == kMPS) {
+    atDLMTensor->tensor.dl_tensor.data = src.storage().mutable_data();
+    atDLMTensor->tensor.dl_tensor.byte_offset =
+        src.storage_offset() * c10::elementSize(src.scalar_type());
+  } else {
+    atDLMTensor->tensor.dl_tensor.data = src.data_ptr();
+    atDLMTensor->tensor.dl_tensor.byte_offset = 0;
+  }
   atDLMTensor->tensor.dl_tensor.device = torchDeviceToDLDeviceForDLPackv1(src.device());
   atDLMTensor->tensor.dl_tensor.ndim = static_cast<int32_t>(src.dim());
   atDLMTensor->tensor.dl_tensor.dtype = getDLDataTypeForDLPackv1(src);
   atDLMTensor->tensor.dl_tensor.shape = const_cast<int64_t*>(src.sizes().data());
   atDLMTensor->tensor.dl_tensor.strides = const_cast<int64_t*>(src.strides().data());
-  atDLMTensor->tensor.dl_tensor.byte_offset = 0;
   fillVersion(&atDLMTensor->tensor);
   return &(atDLMTensor->tensor);
 }
@@ -445,7 +455,14 @@ void toDLPackNonOwningImpl(const Tensor& tensor, DLTensor& out) {
   // Fill in the pre-allocated DLTensor struct with direct pointers
   // This is a non-owning conversion - the caller owns the tensor
   // and must keep it alive for the duration of DLTensor usage
-  out.data = tensor.data_ptr();
+  // See toDLPackImpl for why MPS exports the storage base plus a byte_offset
+  if (tensor.device().type() == kMPS) {
+    out.data = tensor.storage().mutable_data();
+    out.byte_offset = tensor.storage_offset() * c10::elementSize(tensor.scalar_type());
+  } else {
+    out.data = tensor.data_ptr();
+    out.byte_offset = 0;
+  }
   out.device = torchDeviceToDLDeviceForDLPackv1(tensor.device());
   out.ndim = static_cast<int32_t>(tensor.dim());
   out.dtype = getDLDataTypeForDLPackv1(tensor);
@@ -453,7 +470,6 @@ void toDLPackNonOwningImpl(const Tensor& tensor, DLTensor& out) {
   // which remains valid as long as the tensor is alive
   out.shape = const_cast<int64_t*>(tensor.sizes().data());
   out.strides = const_cast<int64_t*>(tensor.strides().data());
-  out.byte_offset = 0;
 }
 
 }  // namespace
@@ -502,7 +518,7 @@ struct TorchDLPackExchangeAPI : public DLPackExchangeAPI {
     }
   }
 
-  // Get current CUDA/ROCm work stream
+  // Get current CUDA/ROCm/MPS work stream
   static int CurrentWorkStream(DLDeviceType device_type, int32_t device_id, void** out_stream) {
     try {
 #ifdef BUILD_WITH_ROCM
@@ -514,6 +530,15 @@ struct TorchDLPackExchangeAPI : public DLPackExchangeAPI {
 #ifdef BUILD_WITH_CUDA
       if (device_type == kDLCUDA) {
         *out_stream = at::cuda::getCurrentCUDAStream(device_id).stream();
+        return 0;
+      }
+#endif
+#ifdef BUILD_WITH_MPS
+      if (device_type == kDLMetal) {
+        // Commit pending work so command buffers enqueued by the kernel run after it
+        at::mps::MPSStream* stream = at::mps::getCurrentMPSStream();
+        stream->synchronize(at::mps::SyncType::COMMIT);
+        *out_stream = stream->commandQueue();
         return 0;
       }
 #endif
@@ -775,6 +800,11 @@ def main() -> None:  # noqa: PLR0912, PLR0915
         help="Build with ROCm support.",
     )
     parser.add_argument(
+        "--build-with-mps",
+        action="store_true",
+        help="Build with MPS support.",
+    )
+    parser.add_argument(
         "--libname",
         type=str,
         default="auto",
@@ -801,6 +831,8 @@ def main() -> None:  # noqa: PLR0912, PLR0915
             device = "cuda"
         elif args.build_with_rocm:
             device = "rocm"
+        elif args.build_with_mps:
+            device = "mps"
         else:
             device = "cpu"
         suffix = ".dll" if IS_WINDOWS else ".so"
@@ -835,6 +867,8 @@ def main() -> None:  # noqa: PLR0912, PLR0915
         elif args.build_with_rocm:
             cflags.extend(torch.utils.cpp_extension.COMMON_HIP_FLAGS)
             cflags.append("-DBUILD_WITH_ROCM")
+        elif args.build_with_mps:
+            cflags.append("-DBUILD_WITH_MPS")
         include_paths.extend(get_torch_include_paths(args.build_with_cuda or args.build_with_rocm))
 
         # use CXX11 ABI

@@ -47,6 +47,8 @@ def _torch_extension_device(torch_module: Any) -> str:
         if getattr(torch_module.version, "hip", None) is not None:
             return "rocm"
         return "cuda"
+    if torch_module.backends.mps.is_available():
+        return "mps"
     return "cpu"
 
 

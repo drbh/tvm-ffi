@@ -87,6 +87,8 @@ def build_wheel(
                     extra_args.append("--build-with-rocm")
                 else:
                     raise ValueError("Cannot determine whether to build with CUDA or ROCm.")
+            elif torch.backends.mps.is_available():
+                extra_args.append("--build-with-mps")
             subprocess.run(
                 [
                     sys.executable,
